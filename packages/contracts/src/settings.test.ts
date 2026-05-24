@@ -2,23 +2,50 @@ import { describe, expect, it } from "vitest";
 import * as Schema from "effect/Schema";
 
 import { ProviderInstanceId } from "./providerInstance.ts";
-import { DEFAULT_SERVER_SETTINGS, ServerSettings, ServerSettingsPatch } from "./settings.ts";
+import {
+  ClientSettingsSchema,
+  DEFAULT_CLIENT_SETTINGS,
+  DEFAULT_PROVIDER_INSTANCES,
+  DEFAULT_SERVER_SETTINGS,
+  ServerSettings,
+  ServerSettingsPatch,
+} from "./settings.ts";
 
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
 const decodeServerSettingsPatch = Schema.decodeUnknownSync(ServerSettingsPatch);
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
+const decodeClientSettings = Schema.decodeUnknownSync(ClientSettingsSchema);
+
+describe("ClientSettings appearance", () => {
+  it("defaults appearance controls to the unchanged visual style", () => {
+    expect(DEFAULT_CLIENT_SETTINGS.appearanceTextBrightness).toBe(0);
+    expect(DEFAULT_CLIENT_SETTINGS.appearanceContrast).toBe(0);
+    expect(decodeClientSettings({}).appearanceTextBrightness).toBe(0);
+    expect(decodeClientSettings({}).appearanceContrast).toBe(0);
+  });
+
+  it("rejects appearance control values outside the supported range", () => {
+    expect(() => decodeClientSettings({ appearanceTextBrightness: -1 })).toThrow();
+    expect(() => decodeClientSettings({ appearanceContrast: 101 })).toThrow();
+  });
+});
 
 describe("ServerSettings.providerInstances (slice-2 invariant)", () => {
-  it("defaults to an empty record so legacy configs without the key still decode", () => {
-    expect(DEFAULT_SERVER_SETTINGS.providerInstances).toEqual({});
+  it("defaults to the bundled gateway instances so fresh installs show them", () => {
+    expect(DEFAULT_SERVER_SETTINGS.providerInstances).toEqual(DEFAULT_PROVIDER_INSTANCES);
   });
 
   it("decodes a fully empty config (legacy on-disk shape) without complaint", () => {
     const decoded = decodeServerSettings({});
-    expect(decoded.providerInstances).toEqual({});
+    expect(decoded.providerInstances).toEqual(DEFAULT_PROVIDER_INSTANCES);
     // Legacy `providers` struct is still hydrated with its per-driver defaults
     // so existing call sites keep working through the migration.
     expect(decoded.providers.codex.enabled).toBe(true);
+  });
+
+  it("preserves an explicit empty providerInstances map for users who remove bundled entries", () => {
+    const decoded = decodeServerSettings({ providerInstances: {} });
+    expect(decoded.providerInstances).toEqual({});
   });
 
   it("decodes a multi-instance map mixing first-party and fork drivers", () => {
@@ -149,5 +176,106 @@ describe("ServerSettingsPatch string normalization", () => {
 
     expect(encoded.addProjectBaseDirectory).toBe("~/Development");
     expect(encoded.providers?.codex?.binaryPath).toBe("/opt/homebrew/bin/codex");
+  });
+});
+
+describe("provider base URL settings", () => {
+  it("defaults provider base URL settings to empty so environment/default resolution can win", () => {
+    const decoded = decodeServerSettings({});
+    expect(decoded.providers.claudeAgent.anthropicBaseUrl).toBe("");
+    expect(decoded.providers.claudeAgent.anthropicBaseUrlPresets).toEqual([]);
+    expect(decoded.providers.codex.openAIBaseUrl).toBe("");
+    expect(decoded.providers.codex.openAIBaseUrlPresets).toEqual([]);
+  });
+
+  it("trims and normalizes duplicate trailing slashes", () => {
+    const patch = decodeServerSettingsPatch({
+      providers: {
+        claudeAgent: {
+          anthropicBaseUrl: "  https://anthropic-gateway.example.com//  ",
+        },
+        codex: {
+          openAIBaseUrl: "  https://openai-gateway.example.com/v1//  ",
+        },
+      },
+    });
+
+    expect(patch.providers?.claudeAgent?.anthropicBaseUrl).toBe(
+      "https://anthropic-gateway.example.com",
+    );
+    expect(patch.providers?.codex?.openAIBaseUrl).toBe("https://openai-gateway.example.com/v1");
+  });
+
+  it("accepts localhost http provider base URLs", () => {
+    const patch = decodeServerSettingsPatch({
+      providers: {
+        claudeAgent: {
+          anthropicBaseUrl: "http://localhost:8080",
+        },
+        codex: {
+          openAIBaseUrl: "http://127.0.0.1:11434/v1",
+        },
+      },
+    });
+
+    expect(patch.providers?.claudeAgent?.anthropicBaseUrl).toBe("http://localhost:8080");
+    expect(patch.providers?.codex?.openAIBaseUrl).toBe("http://127.0.0.1:11434/v1");
+  });
+
+  it("stores multiple provider base URL presets", () => {
+    const patch = decodeServerSettingsPatch({
+      providers: {
+        claudeAgent: {
+          anthropicBaseUrlPresets: [
+            {
+              name: "Official Anthropic",
+              url: "  https://api.anthropic.com//  ",
+            },
+            {
+              name: "Local Proxy",
+              url: "http://localhost:8080",
+            },
+          ],
+        },
+        codex: {
+          openAIBaseUrlPresets: [
+            {
+              name: "Gateway",
+              url: "https://openai-gateway.example.com/v1//",
+            },
+          ],
+        },
+      },
+    });
+
+    expect(patch.providers?.claudeAgent?.anthropicBaseUrlPresets).toEqual([
+      { name: "Official Anthropic", url: "https://api.anthropic.com" },
+      { name: "Local Proxy", url: "http://localhost:8080" },
+    ]);
+    expect(patch.providers?.codex?.openAIBaseUrlPresets).toEqual([
+      { name: "Gateway", url: "https://openai-gateway.example.com/v1" },
+    ]);
+  });
+
+  it("rejects invalid and insecure remote provider base URLs", () => {
+    expect(() =>
+      decodeServerSettingsPatch({
+        providers: { claudeAgent: { anthropicBaseUrl: "not a url" } },
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeServerSettingsPatch({
+        providers: { codex: { openAIBaseUrl: "http://gateway.example.com/v1" } },
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeServerSettingsPatch({
+        providers: {
+          claudeAgent: {
+            anthropicBaseUrlPresets: [{ name: "Bad", url: "http://gateway.example.com" }],
+          },
+        },
+      }),
+    ).toThrow();
   });
 });

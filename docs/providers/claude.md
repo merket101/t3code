@@ -25,9 +25,48 @@ In T3 Code Settings, your Claude provider can stay like this:
 Display name: Claude
 Binary path: claude
 Claude HOME path: empty
+Anthropic Base URL: empty
 ```
 
 An empty `Claude HOME path` means T3 Code uses your normal home directory.
+An empty `Anthropic Base URL` means T3 Code uses `ANTHROPIC_BASE_URL` from the provider
+environment when present, otherwise `https://api.anthropic.com`.
+
+## I Need A Custom Anthropic-Compatible Endpoint
+
+Use this when you want Claude to talk to the official Anthropic API, a proxy, a gateway, or another
+Anthropic-compatible provider.
+
+Configuration precedence is:
+
+1. `Anthropic Base URL` in T3 Code Settings
+2. `ANTHROPIC_BASE_URL` in the provider environment
+3. `https://api.anthropic.com`
+
+T3 Code does not append `/v1` for Anthropic. Enter the exact base URL required by your provider.
+Empty settings fields mean "use the environment variable or default."
+
+The Settings UI also lets you save multiple Anthropic base URL presets. Type the endpoint into
+`Anthropic Base URL`, press the save button, and then use the preset menu to switch between saved
+gateways. Selecting `Default / env` clears the active setting and falls back to
+`ANTHROPIC_BASE_URL`, then `https://api.anthropic.com`.
+
+### Anthropic Official
+
+```bash
+export ANTHROPIC_API_KEY="your_key"
+export ANTHROPIC_BASE_URL="https://api.anthropic.com"
+```
+
+### Anthropic-Compatible Gateway
+
+```bash
+export ANTHROPIC_API_KEY="your_gateway_key"
+export ANTHROPIC_BASE_URL="https://your-gateway.example.com"
+```
+
+For local gateways, `http://localhost:...` and `http://127.0.0.1:...` are accepted. Remote
+providers should use `https://...`.
 
 ## I Want Work And Personal Claude Accounts
 
@@ -103,12 +142,12 @@ Add or edit a Claude provider in T3 Code Settings:
 Display name: Claude OpenRouter
 Binary path: claude
 Claude HOME path: ~/.claude_openrouter_home
+Anthropic Base URL: https://openrouter.ai/api
 ```
 
 In that provider's Environment variables section, add:
 
 ```text
-ANTHROPIC_BASE_URL   https://openrouter.ai/api
 ANTHROPIC_AUTH_TOKEN sk-or-...                Sensitive
 ANTHROPIC_API_KEY                              Empty value
 ```

@@ -1142,6 +1142,33 @@ describe("GeneralSettingsPanel observability", () => {
     await expect.element(page.getByPlaceholder("Optional")).toBeInTheDocument();
   });
 
+  it("adds provider API key environment variables from shortcuts", async () => {
+    setServerConfigSnapshot(createBaseServerConfig());
+
+    mounted = await render(
+      <AppAtomRegistryProvider>
+        <ProviderSettingsPanel />
+      </AppAtomRegistryProvider>,
+    );
+
+    await page.getByLabelText("Toggle Claude details").click();
+    await page.getByRole("button", { name: "Add Anthropic API key" }).click();
+
+    await page.getByLabelText("Toggle Codex details").click();
+    await page.getByRole("button", { name: "Add OpenAI API key" }).click();
+
+    await vi.waitFor(() => {
+      const environmentNames = Array.from(
+        document.querySelectorAll<HTMLInputElement>(
+          'input[aria-label^="Environment variable name"]',
+        ),
+        (input) => input.value,
+      );
+      expect(environmentNames).toContain("ANTHROPIC_API_KEY");
+      expect(environmentNames).toContain("OPENAI_API_KEY");
+    });
+  });
+
   it("runs one-click provider updates from the provider card", async () => {
     const updateProvider = vi.fn<LocalApi["server"]["updateProvider"]>().mockResolvedValue({
       providers: [createOutdatedProvider("codex")],

@@ -12,6 +12,12 @@ T3 Code is a minimal web GUI for coding agents (currently Codex, Claude, and Ope
 > - Claude: install [Claude Code](https://claude.com/product/claude-code) and run `claude auth login`
 > - OpenCode: install [OpenCode](https://opencode.ai) and run `opencode auth login`
 
+Provider base URLs can be changed in Settings for Claude and Codex-compatible providers. Empty
+settings fields preserve the defaults: `ANTHROPIC_BASE_URL` or `https://api.anthropic.com` for
+Claude, and `OPENAI_BASE_URL` or `https://api.openai.com/v1` for Codex-compatible providers. You
+can save multiple base URL presets in Settings and switch the active endpoint from the provider
+settings UI.
+
 ### Run without installing
 
 ```bash

@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
 
 import { expandHomePath } from "../../pathExpansion.ts";
+import { createAnthropicProviderEnvironment } from "../ProviderBaseUrl.ts";
 
 export const resolveClaudeHomePath = Effect.fn("resolveClaudeHomePath")(function* (
   config: Pick<ClaudeSettings, "homePath">,
@@ -15,14 +16,15 @@ export const resolveClaudeHomePath = Effect.fn("resolveClaudeHomePath")(function
 });
 
 export const makeClaudeEnvironment = Effect.fn("makeClaudeEnvironment")(function* (
-  config: Pick<ClaudeSettings, "homePath">,
+  config: Pick<ClaudeSettings, "homePath"> & Partial<Pick<ClaudeSettings, "anthropicBaseUrl">>,
   baseEnv: NodeJS.ProcessEnv = process.env,
 ): Effect.fn.Return<NodeJS.ProcessEnv, never, Path.Path> {
   const homePath = config.homePath.trim();
-  if (homePath.length === 0) return baseEnv;
+  const providerEnv = createAnthropicProviderEnvironment(config, baseEnv);
+  if (homePath.length === 0) return providerEnv;
   const resolvedHomePath = yield* resolveClaudeHomePath(config);
   return {
-    ...baseEnv,
+    ...providerEnv,
     HOME: resolvedHomePath,
   };
 });

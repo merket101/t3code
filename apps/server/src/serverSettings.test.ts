@@ -117,6 +117,8 @@ it.layer(NodeServices.layer)("server settings", (it) => {
         enabled: true,
         binaryPath: "/opt/homebrew/bin/codex",
         homePath: "/Users/julius/.codex",
+        openAIBaseUrl: "",
+        openAIBaseUrlPresets: [],
         shadowHomePath: "",
         customModels: [],
       });
@@ -126,6 +128,8 @@ it.layer(NodeServices.layer)("server settings", (it) => {
         homePath: "",
         customModels: ["claude-custom"],
         launchArgs: "",
+        anthropicBaseUrl: "",
+        anthropicBaseUrlPresets: [],
       });
       assert.deepEqual(
         next.textGenerationModelSelection,
@@ -358,6 +362,8 @@ it.layer(NodeServices.layer)("server settings", (it) => {
         enabled: true,
         binaryPath: "/opt/homebrew/bin/codex",
         homePath: "",
+        openAIBaseUrl: "",
+        openAIBaseUrlPresets: [],
         shadowHomePath: "",
         customModels: [],
       });
@@ -367,6 +373,8 @@ it.layer(NodeServices.layer)("server settings", (it) => {
         homePath: "",
         customModels: [],
         launchArgs: "",
+        anthropicBaseUrl: "",
+        anthropicBaseUrlPresets: [],
       });
       assert.deepEqual(next.providers.opencode, {
         enabled: true,
@@ -491,6 +499,7 @@ it.layer(NodeServices.layer)("server settings", (it) => {
           value: "sk-or-secret",
           sensitive: true,
           valueRedacted: true,
+          valuePreview: "sk-o...cret",
         },
         { name: "ANTHROPIC_BASE_URL", value: "https://openrouter.ai/api", sensitive: false },
       ]);
@@ -504,6 +513,7 @@ it.layer(NodeServices.layer)("server settings", (it) => {
           value: "",
           sensitive: true,
           valueRedacted: true,
+          valuePreview: "sk-o...cret",
         },
         { name: "ANTHROPIC_BASE_URL", value: "https://openrouter.ai/api", sensitive: false },
       ]);
@@ -525,6 +535,10 @@ it.layer(NodeServices.layer)("server settings", (it) => {
       assert.equal(
         roundTripped.providerInstances[instanceId]?.environment?.[0]?.value,
         "sk-or-secret",
+      );
+      assert.equal(
+        roundTripped.providerInstances[instanceId]?.environment?.[0]?.valuePreview,
+        "sk-o...cret",
       );
     }).pipe(Effect.provide(makeServerSettingsLayer())),
   );

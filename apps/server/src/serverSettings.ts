@@ -79,17 +79,25 @@ function providerEnvironmentSecretName(input: {
   return `provider-env-${Buffer.from(input.instanceId, "utf8").toString("base64url")}-${Buffer.from(input.name, "utf8").toString("base64url")}`;
 }
 
+function previewSecretValue(value: string): string | undefined {
+  if (value.length === 0) return undefined;
+  if (value.length <= 8) return "****";
+  return `${value.slice(0, 4)}...${value.slice(-4)}`;
+}
+
 function redactProviderEnvironmentVariable(
   variable: ProviderInstanceEnvironmentVariable,
 ): ProviderInstanceEnvironmentVariable {
   if (!variable.sensitive) {
-    const { valueRedacted: _omit, ...rest } = variable;
+    const { valueRedacted: _omitRedacted, valuePreview: _omitPreview, ...rest } = variable;
     return rest;
   }
+  const valuePreview = previewSecretValue(variable.value) ?? variable.valuePreview;
   return {
     ...variable,
     value: "",
     ...(variable.value.length > 0 || variable.valueRedacted ? { valueRedacted: true } : {}),
+    ...(valuePreview ? { valuePreview } : {}),
   };
 }
 
@@ -347,10 +355,18 @@ const makeServerSettings = Effect.gen(function* () {
                 ),
               ),
             );
-          environment.push({
+          const secretValue = secret ? textDecoder.decode(secret) : "";
+          const valuePreview = previewSecretValue(secretValue);
+          const materializedVariable = {
             ...variable,
-            value: secret ? textDecoder.decode(secret) : "",
-          });
+            value: secretValue,
+          };
+          if (valuePreview) {
+            environment.push({ ...materializedVariable, valuePreview });
+          } else {
+            const { valuePreview: _omitPreview, ...rest } = materializedVariable;
+            environment.push(rest);
+          }
         }
         providerInstances[instanceId] = {
           ...instance,
@@ -409,7 +425,11 @@ const makeServerSettings = Effect.gen(function* () {
                     toSettingsError(`failed to remove environment secret ${variable.name}`, cause),
                   ),
                 );
-              const { valueRedacted: _omit, ...rest } = variable;
+              const {
+                valueRedacted: _omitRedacted,
+                valuePreview: _omitPreview,
+                ...rest
+              } = variable;
               environment.push(rest);
             }
             continue;

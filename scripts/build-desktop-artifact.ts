@@ -30,6 +30,7 @@ const RepoRoot = Effect.service(Path.Path).pipe(
   Effect.flatMap((path) => path.fromFileUrl(new URL("..", import.meta.url))),
 );
 const encodeJsonString = Schema.encodeEffect(Schema.UnknownFromJsonString);
+const MAC_ICON_COLOR_PROFILE = "/System/Library/ColorSync/Profiles/sRGB Profile.icc";
 
 interface DesktopBuildIconAssets {
   readonly macIconPng: string;
@@ -371,14 +372,14 @@ function generateMacIconSet(
       yield* runCommand(
         ChildProcess.make({
           ...commandOutputOptions(verbose),
-        })`sips -z ${size} ${size} ${sourcePng} --out ${path.join(iconsetDir, `icon_${size}x${size}.png`)}`,
+        })`sips -m ${MAC_ICON_COLOR_PROFILE} -z ${size} ${size} ${sourcePng} --out ${path.join(iconsetDir, `icon_${size}x${size}.png`)}`,
       );
 
       const retinaSize = size * 2;
       yield* runCommand(
         ChildProcess.make({
           ...commandOutputOptions(verbose),
-        })`sips -z ${retinaSize} ${retinaSize} ${sourcePng} --out ${path.join(iconsetDir, `icon_${size}x${size}@2x.png`)}`,
+        })`sips -m ${MAC_ICON_COLOR_PROFILE} -z ${retinaSize} ${retinaSize} ${sourcePng} --out ${path.join(iconsetDir, `icon_${size}x${size}@2x.png`)}`,
       );
     }
 
@@ -410,10 +411,16 @@ function stageMacIcons(stageResourcesDir: string, sourcePng: string, verbose: bo
     yield* runCommand(
       ChildProcess.make({
         ...commandOutputOptions(verbose),
-      })`sips -z 512 512 ${sourcePng} --out ${iconPngPath}`,
+      })`sips -m ${MAC_ICON_COLOR_PROFILE} -z 512 512 ${sourcePng} --out ${iconPngPath}`,
     );
 
-    yield* generateMacIconSet(sourcePng, iconIcnsPath, tmpRoot, path, verbose);
+    const repoRoot = path.dirname(path.dirname(path.dirname(sourcePng)));
+    const bundledIcnsPath = path.join(repoRoot, "apps", "desktop", "resources", "icon.icns");
+    if (yield* fs.exists(bundledIcnsPath)) {
+      yield* fs.copyFile(bundledIcnsPath, iconIcnsPath);
+    } else {
+      yield* generateMacIconSet(sourcePng, iconIcnsPath, tmpRoot, path, verbose);
+    }
   });
 }
 
@@ -554,6 +561,9 @@ export function resolveMockUpdateServerUrl(mockUpdateServerPort: number | undefi
 }
 
 export function resolveDesktopProductName(version: string): string {
+  const override = process.env.T3CODE_DESKTOP_PRODUCT_NAME?.trim();
+  if (override) return override;
+
   return resolveDesktopUpdateChannel(version) === "nightly"
     ? "T3 Code (Nightly)"
     : (desktopPackageJson.productName ?? "T3 Code");
@@ -567,10 +577,13 @@ const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   mockUpdates: boolean,
   mockUpdateServerPort: number | undefined,
 ) {
+  const appId = process.env.T3CODE_DESKTOP_APP_ID?.trim() || "com.t3tools.t3code";
+  const artifactName =
+    process.env.T3CODE_DESKTOP_ARTIFACT_NAME?.trim() || "T3-Code-${version}-${arch}.${ext}";
   const buildConfig: Record<string, unknown> = {
-    appId: "com.t3tools.t3code",
+    appId,
     productName: resolveDesktopProductName(version),
-    artifactName: "T3-Code-${version}-${arch}.${ext}",
+    artifactName,
     directories: {
       buildResources: "apps/desktop/resources",
     },

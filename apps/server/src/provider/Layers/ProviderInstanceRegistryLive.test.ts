@@ -57,6 +57,8 @@ const makeCodexConfig = (overrides: Partial<CodexSettings>): CodexSettings => ({
   enabled: false,
   binaryPath: "codex",
   homePath: "",
+  openAIBaseUrl: "",
+  openAIBaseUrlPresets: [],
   shadowHomePath: "",
   customModels: [],
   ...overrides,
@@ -68,6 +70,8 @@ const makeClaudeConfig = (overrides: Partial<ClaudeSettings>): ClaudeSettings =>
   homePath: "",
   customModels: [],
   launchArgs: "",
+  anthropicBaseUrl: "",
+  anthropicBaseUrlPresets: [],
   ...overrides,
 });
 

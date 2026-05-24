@@ -4,6 +4,7 @@ import {
   ChevronRightIcon,
   CloudIcon,
   FolderPlusIcon,
+  PanelRightOpenIcon,
   SearchIcon,
   SettingsIcon,
   SquarePenIcon,
@@ -157,6 +158,7 @@ import {
 } from "./ui/sidebar";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { useCommandPaletteStore } from "../commandPaletteStore";
+import { chatPaneTargetThreadKey, useChatPaneStore } from "../chatPaneStore";
 import {
   getSidebarThreadIdsToPrewarm,
   resolveAdjacentThreadId,
@@ -281,6 +283,8 @@ interface SidebarThreadRowProps {
   projectCwd: string | null;
   orderedProjectThreadKeys: readonly string[];
   isActive: boolean;
+  isOpenBeside: boolean;
+  hasActiveRouteThread: boolean;
   jumpLabel: string | null;
   appSettingsConfirmThreadArchive: boolean;
   renamingThreadKey: string | null;
@@ -297,6 +301,7 @@ interface SidebarThreadRowProps {
     orderedProjectThreadKeys: readonly string[],
   ) => void;
   navigateToThread: (threadRef: ScopedThreadRef) => void;
+  openThreadBeside: (threadRef: ScopedThreadRef) => void;
   handleMultiSelectContextMenu: (position: { x: number; y: number }) => Promise<void>;
   handleThreadContextMenu: (
     threadRef: ScopedThreadRef,
@@ -317,6 +322,8 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
   const {
     orderedProjectThreadKeys,
     isActive,
+    isOpenBeside,
+    hasActiveRouteThread,
     jumpLabel,
     appSettingsConfirmThreadArchive,
     renamingThreadKey,
@@ -329,6 +336,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     confirmArchiveButtonRefs,
     handleThreadClick,
     navigateToThread,
+    openThreadBeside,
     handleMultiSelectContextMenu,
     handleThreadContextMenu,
     clearSelection,
@@ -452,6 +460,18 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
       openPrLink(event, prStatus.url);
     },
     [openPrLink, prStatus],
+  );
+  const handleOpenBesideClick = useCallback(
+    (event: React.MouseEvent<HTMLButtonElement>) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!hasActiveRouteThread) {
+        navigateToThread(threadRef);
+        return;
+      }
+      openThreadBeside(threadRef);
+    },
+    [hasActiveRouteThread, navigateToThread, openThreadBeside, threadRef],
   );
   const handleRenameInputRef = useCallback(
     (element: HTMLInputElement | null) => {
@@ -606,6 +626,38 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
           )}
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  data-thread-selection-safe
+                  aria-label={
+                    hasActiveRouteThread
+                      ? `Open ${thread.title} beside current chat`
+                      : `Open ${thread.title}`
+                  }
+                  className={`absolute top-1/2 right-1 z-20 inline-flex h-5 -translate-y-1/2 cursor-pointer items-center justify-center gap-1 rounded-md border border-border/70 bg-background/95 px-1.5 text-[10px] font-medium shadow-sm transition-colors focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring ${
+                    isOpenBeside
+                      ? "text-foreground"
+                      : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+                  }`}
+                  onPointerDown={stopPropagationOnPointerDown}
+                  onClick={handleOpenBesideClick}
+                >
+                  <PanelRightOpenIcon className="size-3" />
+                  <span>Split</span>
+                </button>
+              }
+            />
+            <TooltipPopup side="top">
+              {isOpenBeside
+                ? "Already open beside"
+                : hasActiveRouteThread
+                  ? "Open beside current chat"
+                  : "Open this thread"}
+            </TooltipPopup>
+          </Tooltip>
           {terminalStatus && (
             <span
               role="img"
@@ -730,6 +782,7 @@ interface SidebarProjectThreadListProps {
   isThreadListExpanded: boolean;
   projectCwd: string;
   activeRouteThreadKey: string | null;
+  sidePaneThreadKeys: ReadonlySet<string>;
   threadJumpLabelByKey: ReadonlyMap<string, string>;
   appSettingsConfirmThreadArchive: boolean;
   renamingThreadKey: string | null;
@@ -747,6 +800,7 @@ interface SidebarProjectThreadListProps {
     orderedProjectThreadKeys: readonly string[],
   ) => void;
   navigateToThread: (threadRef: ScopedThreadRef) => void;
+  openThreadBeside: (threadRef: ScopedThreadRef) => void;
   handleMultiSelectContextMenu: (position: { x: number; y: number }) => Promise<void>;
   handleThreadContextMenu: (
     threadRef: ScopedThreadRef,
@@ -780,6 +834,7 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
     isThreadListExpanded,
     projectCwd,
     activeRouteThreadKey,
+    sidePaneThreadKeys,
     threadJumpLabelByKey,
     appSettingsConfirmThreadArchive,
     renamingThreadKey,
@@ -793,6 +848,7 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
     attachThreadListAutoAnimateRef,
     handleThreadClick,
     navigateToThread,
+    openThreadBeside,
     handleMultiSelectContextMenu,
     handleThreadContextMenu,
     clearSelection,
@@ -831,6 +887,8 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
               projectCwd={projectCwd}
               orderedProjectThreadKeys={orderedProjectThreadKeys}
               isActive={activeRouteThreadKey === threadKey}
+              isOpenBeside={sidePaneThreadKeys.has(threadKey)}
+              hasActiveRouteThread={activeRouteThreadKey !== null}
               jumpLabel={threadJumpLabelByKey.get(threadKey) ?? null}
               appSettingsConfirmThreadArchive={appSettingsConfirmThreadArchive}
               renamingThreadKey={renamingThreadKey}
@@ -843,6 +901,7 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
               confirmArchiveButtonRefs={confirmArchiveButtonRefs}
               handleThreadClick={handleThreadClick}
               navigateToThread={navigateToThread}
+              openThreadBeside={openThreadBeside}
               handleMultiSelectContextMenu={handleMultiSelectContextMenu}
               handleThreadContextMenu={handleThreadContextMenu}
               clearSelection={clearSelection}
@@ -955,6 +1014,12 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
   const clearSelection = useThreadSelectionStore((state) => state.clearSelection);
   const removeFromSelection = useThreadSelectionStore((state) => state.removeFromSelection);
   const setSelectionAnchor = useThreadSelectionStore((state) => state.setAnchor);
+  const openThreadBeside = useChatPaneStore((state) => state.openThreadBeside);
+  const sidePaneTargets = useChatPaneStore((state) => state.sidePaneTargets);
+  const sidePaneThreadKeys = useMemo(
+    () => new Set(sidePaneTargets.map((target) => chatPaneTargetThreadKey(target))),
+    [sidePaneTargets],
+  );
   const { copyToClipboard: copyThreadIdToClipboard } = useCopyToClipboard<{
     threadId: ThreadId;
   }>({
@@ -1913,6 +1978,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
       const threadWorkspacePath = thread.worktreePath ?? threadProject?.cwd ?? project.cwd ?? null;
       const clicked = await api.contextMenu.show(
         [
+          { id: "open-beside", label: "Open Beside" },
           { id: "rename", label: "Rename thread" },
           { id: "mark-unread", label: "Mark unread" },
           { id: "copy-path", label: "Copy Path" },
@@ -1921,6 +1987,11 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         ],
         position,
       );
+
+      if (clicked === "open-beside") {
+        openThreadBeside(threadRef);
+        return;
+      }
 
       if (clicked === "rename") {
         setRenamingThreadKey(threadKey);
@@ -1972,6 +2043,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
       deleteThread,
       markThreadUnread,
       memberProjectByScopedKey,
+      openThreadBeside,
       project.cwd,
     ],
   );
@@ -2084,6 +2156,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         isThreadListExpanded={isThreadListExpanded}
         projectCwd={project.cwd}
         activeRouteThreadKey={activeRouteThreadKey}
+        sidePaneThreadKeys={sidePaneThreadKeys}
         threadJumpLabelByKey={threadJumpLabelByKey}
         appSettingsConfirmThreadArchive={appSettingsConfirmThreadArchive}
         renamingThreadKey={renamingThreadKey}
@@ -2097,6 +2170,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         attachThreadListAutoAnimateRef={attachThreadListAutoAnimateRef}
         handleThreadClick={handleThreadClick}
         navigateToThread={navigateToThread}
+        openThreadBeside={openThreadBeside}
         handleMultiSelectContextMenu={handleMultiSelectContextMenu}
         handleThreadContextMenu={handleThreadContextMenu}
         clearSelection={clearSelection}

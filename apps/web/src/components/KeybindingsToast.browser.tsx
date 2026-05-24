@@ -112,6 +112,8 @@ function createBaseServerConfig(): ServerConfig {
           enabled: true,
           binaryPath: "",
           homePath: "",
+          openAIBaseUrl: "",
+          openAIBaseUrlPresets: [],
           shadowHomePath: "",
           customModels: [],
         },
@@ -121,6 +123,8 @@ function createBaseServerConfig(): ServerConfig {
           homePath: "",
           customModels: [],
           launchArgs: "",
+          anthropicBaseUrl: "",
+          anthropicBaseUrlPresets: [],
         },
         cursor: { enabled: true, binaryPath: "", apiEndpoint: "", customModels: [] },
         opencode: {

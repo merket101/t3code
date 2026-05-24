@@ -10,6 +10,7 @@ import {
   ThreadId,
   type ProviderSession,
   type RuntimeMode,
+  type ServerProvider,
   type TurnId,
 } from "@t3tools/contracts";
 import { isTemporaryWorktreeBranch, WORKTREE_BRANCH_PREFIX } from "@t3tools/shared/git";
@@ -30,6 +31,7 @@ import { ProviderAdapterRequestError } from "../../provider/Errors.ts";
 import type { ProviderServiceError } from "../../provider/Errors.ts";
 import { TextGeneration } from "../../textGeneration/TextGeneration.ts";
 import { ProviderService } from "../../provider/Services/ProviderService.ts";
+import { ProviderRegistry } from "../../provider/Services/ProviderRegistry.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
 import {
@@ -88,6 +90,93 @@ const HANDLED_TURN_START_KEY_MAX = 10_000;
 const HANDLED_TURN_START_KEY_TTL = Duration.minutes(30);
 const DEFAULT_RUNTIME_MODE: RuntimeMode = "full-access";
 const DEFAULT_THREAD_TITLE = "New thread";
+
+function normalizeCustomModels(value: unknown): ReadonlyArray<string> {
+  if (!globalThis.Array.isArray(value)) {
+    return [];
+  }
+
+  const seen = new Set<string>();
+  const models: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") {
+      continue;
+    }
+    const model = entry.trim();
+    if (model.length === 0 || seen.has(model)) {
+      continue;
+    }
+    seen.add(model);
+    models.push(model);
+  }
+  return models;
+}
+
+function readCustomModelsFromConfig(value: unknown): ReadonlyArray<string> {
+  if (!value || typeof value !== "object") {
+    return [];
+  }
+  return normalizeCustomModels((value as { readonly customModels?: unknown }).customModels);
+}
+
+function isProviderModelConfigured(input: {
+  readonly provider: ServerProvider;
+  readonly customModels: ReadonlyArray<string>;
+  readonly model: ServerProvider["models"][number];
+}): boolean {
+  if (!input.model.isCustom) {
+    return true;
+  }
+
+  if (input.customModels.length === 0) {
+    return false;
+  }
+
+  const configured = new Set(input.customModels);
+  return configured.has(input.model.slug);
+}
+
+function filterModelSelectionOptionsForModel(
+  selection: ModelSelection,
+  model: ServerProvider["models"][number],
+): ModelSelection {
+  const descriptors = model.capabilities?.optionDescriptors ?? [];
+  const selections = selection.options ?? [];
+  if (descriptors.length === 0 || selections.length === 0) {
+    return {
+      instanceId: selection.instanceId,
+      model: model.slug,
+    };
+  }
+
+  const descriptorsById = new Map(descriptors.map((descriptor) => [descriptor.id, descriptor]));
+  const supportedSelections = selections.filter((selection) => {
+    const descriptor = descriptorsById.get(selection.id);
+    if (!descriptor) {
+      return false;
+    }
+    if (descriptor.type === "boolean") {
+      return typeof selection.value === "boolean";
+    }
+    if (typeof selection.value !== "string") {
+      return false;
+    }
+    return descriptor.options.length === 0
+      ? true
+      : descriptor.options.some((option) => option.id === selection.value);
+  });
+
+  return supportedSelections.length > 0
+    ? {
+        instanceId: selection.instanceId,
+        model: model.slug,
+        options: supportedSelections,
+      }
+    : {
+        instanceId: selection.instanceId,
+        model: model.slug,
+      };
+}
 
 export function providerErrorLabel(value: string | undefined): string {
   const normalized = value?.trim();
@@ -181,6 +270,7 @@ const make = Effect.gen(function* () {
   const orchestrationEngine = yield* OrchestrationEngineService;
   const projectionSnapshotQuery = yield* ProjectionSnapshotQuery;
   const providerService = yield* ProviderService;
+  const providerRegistry = yield* ProviderRegistry;
   const gitWorkflow = yield* GitWorkflowService;
   const vcsStatusBroadcaster = yield* VcsStatusBroadcaster;
   const textGeneration = yield* TextGeneration;
@@ -199,6 +289,97 @@ const make = Effect.gen(function* () {
     );
 
   const threadModelSelections = new Map<string, ModelSelection>();
+
+  const getConfiguredCustomModels = Effect.fnUntraced(function* (
+    provider: ServerProvider | undefined,
+  ) {
+    const settings = yield* serverSettingsService.getSettings;
+    if (provider) {
+      const instanceConfig = settings.providerInstances[provider.instanceId];
+      const instanceModels = readCustomModelsFromConfig(instanceConfig?.config);
+      if (instanceModels.length > 0) {
+        return instanceModels;
+      }
+
+      const legacyProviderSettings = (
+        settings.providers as Record<string, { readonly customModels?: unknown } | undefined>
+      )[provider.driver];
+      const legacyModels = normalizeCustomModels(legacyProviderSettings?.customModels);
+      if (legacyModels.length > 0) {
+        return legacyModels;
+      }
+    }
+
+    return [] as ReadonlyArray<string>;
+  });
+
+  const resolveAvailableModelSelection = Effect.fnUntraced(function* (input: {
+    readonly threadId: ThreadId;
+    readonly modelSelection: ModelSelection;
+    readonly createdAt: string;
+  }) {
+    const providers = yield* providerRegistry.getProviders;
+    const provider = providers.find(
+      (candidate) => candidate.instanceId === input.modelSelection.instanceId,
+    );
+    if (!provider) {
+      return input.modelSelection;
+    }
+
+    const configuredCustomModels = yield* getConfiguredCustomModels(provider);
+    const modelBySlug = new Map(provider.models.map((model) => [model.slug, model] as const));
+    const requestedModel = modelBySlug.get(input.modelSelection.model);
+    if (
+      requestedModel !== undefined &&
+      isProviderModelConfigured({
+        provider,
+        customModels: configuredCustomModels,
+        model: requestedModel,
+      })
+    ) {
+      return input.modelSelection;
+    }
+
+    const configuredFallbackSlug = configuredCustomModels[0];
+    const configuredFallback =
+      configuredFallbackSlug === undefined
+        ? undefined
+        : (modelBySlug.get(configuredFallbackSlug) ?? {
+            slug: configuredFallbackSlug,
+            name: configuredFallbackSlug,
+            isCustom: true,
+            capabilities: provider.models.find((model) => model.capabilities)?.capabilities ?? null,
+          });
+    const snapshotFallback = provider.models.find((model) =>
+      isProviderModelConfigured({
+        provider,
+        customModels: configuredCustomModels,
+        model,
+      }),
+    );
+    const fallbackModel = configuredFallback ?? snapshotFallback;
+    if (!fallbackModel) {
+      return input.modelSelection;
+    }
+
+    const resolvedSelection = filterModelSelectionOptionsForModel(
+      input.modelSelection,
+      fallbackModel,
+    );
+    yield* Effect.logWarning("provider command reactor replaced unavailable model selection", {
+      threadId: input.threadId,
+      instanceId: input.modelSelection.instanceId,
+      requestedModel: input.modelSelection.model,
+      fallbackModel: resolvedSelection.model,
+    });
+    yield* orchestrationEngine.dispatch({
+      type: "thread.meta.update",
+      commandId: serverCommandId("model-selection-fallback"),
+      threadId: input.threadId,
+      modelSelection: resolvedSelection,
+    });
+    return resolvedSelection;
+  });
 
   const appendProviderFailureActivity = (input: {
     readonly threadId: ThreadId;
@@ -305,7 +486,14 @@ const make = Effect.gen(function* () {
     }
 
     const desiredRuntimeMode = thread.runtimeMode;
-    const requestedModelSelection = options?.modelSelection;
+    const requestedModelSelection =
+      options?.modelSelection === undefined
+        ? undefined
+        : yield* resolveAvailableModelSelection({
+            threadId,
+            modelSelection: options.modelSelection,
+            createdAt,
+          });
     const resolveActiveSession = (threadId: ThreadId) =>
       providerService
         .listSessions()
@@ -334,7 +522,13 @@ const make = Effect.gen(function* () {
       activeSession.providerInstanceId !== undefined
         ? activeSession.providerInstanceId
         : thread.modelSelection.instanceId;
-    const desiredModelSelection = requestedModelSelection ?? thread.modelSelection;
+    const desiredModelSelection =
+      requestedModelSelection ??
+      (yield* resolveAvailableModelSelection({
+        threadId,
+        modelSelection: thread.modelSelection,
+        createdAt,
+      }));
     const desiredInstanceId = desiredModelSelection.instanceId;
     const currentInfo = yield* providerService.getInstanceInfo(currentInstanceId).pipe(
       Effect.mapError(
@@ -526,13 +720,23 @@ const make = Effect.gen(function* () {
         new Error(`Thread '${input.threadId}' was not found in read model.`),
       );
     }
+    const requestedInputModelSelection =
+      input.modelSelection === undefined
+        ? undefined
+        : yield* resolveAvailableModelSelection({
+            threadId: input.threadId,
+            modelSelection: input.modelSelection,
+            createdAt: input.createdAt,
+          });
     yield* ensureSessionForThread(
       input.threadId,
       input.createdAt,
-      input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {},
+      requestedInputModelSelection !== undefined
+        ? { modelSelection: requestedInputModelSelection }
+        : {},
     );
-    if (input.modelSelection !== undefined) {
-      threadModelSelections.set(input.threadId, input.modelSelection);
+    if (requestedInputModelSelection !== undefined) {
+      threadModelSelections.set(input.threadId, requestedInputModelSelection);
     }
     const normalizedInput = toNonEmptyProviderInput(input.messageText);
     const normalizedAttachments = input.attachments ?? [];
@@ -553,16 +757,22 @@ const make = Effect.gen(function* () {
           : (yield* providerService.getCapabilities(activeSession.providerInstanceId))
               .sessionModelSwitch;
     const requestedModelSelection =
-      input.modelSelection ?? threadModelSelections.get(input.threadId) ?? thread.modelSelection;
+      requestedInputModelSelection ??
+      threadModelSelections.get(input.threadId) ??
+      (yield* resolveAvailableModelSelection({
+        threadId: input.threadId,
+        modelSelection: thread.modelSelection,
+        createdAt: input.createdAt,
+      }));
     const modelForTurn =
-      sessionModelSwitch === "unsupported" && input.modelSelection === undefined
+      sessionModelSwitch === "unsupported" && requestedInputModelSelection === undefined
         ? activeSession?.model !== undefined
           ? {
               ...requestedModelSelection,
               model: activeSession.model,
             }
           : requestedModelSelection
-        : input.modelSelection;
+        : requestedInputModelSelection;
 
     return {
       threadId: input.threadId,

@@ -1,6 +1,8 @@
 import * as Effect from "effect/Effect";
 import * as Duration from "effect/Duration";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SchemaIssue from "effect/SchemaIssue";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import { TrimmedNonEmptyString, TrimmedString } from "./baseSchemas.ts";
 import { DEFAULT_GIT_TEXT_GENERATION_MODEL, ProviderOptionSelections } from "./model.ts";
@@ -28,6 +30,17 @@ export const SidebarProjectGroupingMode = Schema.Literals([
 ]);
 export type SidebarProjectGroupingMode = typeof SidebarProjectGroupingMode.Type;
 export const DEFAULT_SIDEBAR_PROJECT_GROUPING_MODE: SidebarProjectGroupingMode = "repository";
+export const MIN_APPEARANCE_ADJUSTMENT = 0;
+export const MAX_APPEARANCE_ADJUSTMENT = 100;
+export const DEFAULT_APPEARANCE_TEXT_BRIGHTNESS = 0;
+export const DEFAULT_APPEARANCE_CONTRAST = 0;
+export const AppearanceAdjustment = Schema.Int.check(
+  Schema.isBetween({
+    minimum: MIN_APPEARANCE_ADJUSTMENT,
+    maximum: MAX_APPEARANCE_ADJUSTMENT,
+  }),
+);
+export type AppearanceAdjustment = typeof AppearanceAdjustment.Type;
 export const MIN_SIDEBAR_THREAD_PREVIEW_COUNT = 1;
 export const MAX_SIDEBAR_THREAD_PREVIEW_COUNT = 15;
 export const SidebarThreadPreviewCount = Schema.Int.check(
@@ -40,6 +53,12 @@ export type SidebarThreadPreviewCount = typeof SidebarThreadPreviewCount.Type;
 export const DEFAULT_SIDEBAR_THREAD_PREVIEW_COUNT: SidebarThreadPreviewCount = 6;
 
 export const ClientSettingsSchema = Schema.Struct({
+  appearanceContrast: AppearanceAdjustment.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_APPEARANCE_CONTRAST)),
+  ),
+  appearanceTextBrightness: AppearanceAdjustment.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_APPEARANCE_TEXT_BRIGHTNESS)),
+  ),
   autoOpenPlanSidebar: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   confirmThreadArchive: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   confirmThreadDelete: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
@@ -114,13 +133,85 @@ const makeBinaryPathSetting = (fallback: string) =>
     Schema.withDecodingDefault(Effect.succeed(fallback)),
   );
 
-export type ProviderSettingsFormControl = "text" | "password" | "textarea" | "switch";
+function isLocalHttpHost(hostname: string): boolean {
+  const normalized = hostname.toLowerCase();
+  return (
+    normalized === "localhost" ||
+    normalized === "::1" ||
+    normalized === "[::1]" ||
+    normalized.startsWith("127.")
+  );
+}
+
+export function normalizeProviderBaseUrl(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return "";
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("Base URL must be a valid http:// or https:// URL.");
+  }
+
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error("Base URL must use http:// for localhost or https:// for remote providers.");
+  }
+
+  if (parsed.protocol === "http:" && !isLocalHttpHost(parsed.hostname)) {
+    throw new Error("Remote provider base URLs must use https://.");
+  }
+
+  return trimmed.replace(/\/{2,}$/, "");
+}
+
+const ProviderBaseUrlSetting = Schema.String.pipe(
+  Schema.decodeTo(
+    Schema.String,
+    SchemaTransformation.transformOrFail({
+      decode: (value) =>
+        Effect.try({
+          try: () => normalizeProviderBaseUrl(value),
+          catch: (cause) =>
+            new SchemaIssue.InvalidValue(Option.some(value), {
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        }),
+      encode: (value) =>
+        Effect.try({
+          try: () => normalizeProviderBaseUrl(value),
+          catch: (cause) =>
+            new SchemaIssue.InvalidValue(Option.some(value), {
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        }),
+    }),
+  ),
+);
+
+export const ProviderBaseUrlPreset = Schema.Struct({
+  name: TrimmedNonEmptyString,
+  url: ProviderBaseUrlSetting,
+});
+export type ProviderBaseUrlPreset = typeof ProviderBaseUrlPreset.Type;
+
+const ProviderBaseUrlPresets = Schema.Array(ProviderBaseUrlPreset).pipe(
+  Schema.withDecodingDefault(Effect.succeed([])),
+);
+
+export type ProviderSettingsFormControl =
+  | "text"
+  | "password"
+  | "textarea"
+  | "switch"
+  | "base-url-presets";
 
 export interface ProviderSettingsFormAnnotation {
   readonly control?: ProviderSettingsFormControl | undefined;
   readonly placeholder?: string | undefined;
   readonly hidden?: boolean | undefined;
   readonly clearWhenEmpty?: "omit" | "persist" | undefined;
+  readonly presetsKey?: string | undefined;
 }
 
 export interface ProviderSettingsFormSchemaAnnotation {
@@ -179,6 +270,23 @@ export const CodexSettings = makeProviderSettingsSchema(
         },
       }),
     ),
+    openAIBaseUrl: ProviderBaseUrlSetting.pipe(
+      Schema.withDecodingDefault(Effect.succeed("")),
+      Schema.annotateKey({
+        title: "OpenAI-Compatible Base URL",
+        description:
+          "Only change this if you are using a proxy, gateway, or third-party compatible provider.",
+        providerSettingsForm: {
+          control: "base-url-presets",
+          placeholder: "https://api.openai.com/v1",
+          clearWhenEmpty: "omit",
+          presetsKey: "openAIBaseUrlPresets",
+        },
+      }),
+    ),
+    openAIBaseUrlPresets: ProviderBaseUrlPresets.pipe(
+      Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
+    ),
     shadowHomePath: TrimmedString.pipe(
       Schema.withDecodingDefault(Effect.succeed("")),
       Schema.annotateKey({
@@ -197,7 +305,7 @@ export const CodexSettings = makeProviderSettingsSchema(
     ),
   },
   {
-    order: ["binaryPath", "homePath", "shadowHomePath"],
+    order: ["binaryPath", "homePath", "shadowHomePath", "openAIBaseUrl"],
   },
 );
 export type CodexSettings = typeof CodexSettings.Type;
@@ -239,9 +347,26 @@ export const ClaudeSettings = makeProviderSettingsSchema(
         },
       }),
     ),
+    anthropicBaseUrl: ProviderBaseUrlSetting.pipe(
+      Schema.withDecodingDefault(Effect.succeed("")),
+      Schema.annotateKey({
+        title: "Anthropic Base URL",
+        description:
+          "Only change this if you are using a proxy, gateway, or third-party compatible provider.",
+        providerSettingsForm: {
+          control: "base-url-presets",
+          placeholder: "https://api.anthropic.com",
+          clearWhenEmpty: "omit",
+          presetsKey: "anthropicBaseUrlPresets",
+        },
+      }),
+    ),
+    anthropicBaseUrlPresets: ProviderBaseUrlPresets.pipe(
+      Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
+    ),
   },
   {
-    order: ["binaryPath", "homePath", "launchArgs"],
+    order: ["binaryPath", "homePath", "launchArgs", "anthropicBaseUrl"],
   },
 );
 export type ClaudeSettings = typeof ClaudeSettings.Type;
@@ -339,6 +464,98 @@ export type ObservabilitySettings = typeof ObservabilitySettings.Type;
 
 export const DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL = Duration.seconds(30);
 
+const ProviderInstanceDefaults = Schema.Record(ProviderInstanceId, ProviderInstanceConfig);
+const decodeProviderInstanceDefaults = Schema.decodeSync(ProviderInstanceDefaults);
+
+const DEFAULT_PROVIDER_INSTANCE_PRESETS_RAW = {
+  codex: {
+    driver: "codex",
+    enabled: true,
+    config: {
+      openAIBaseUrlPresets: [
+        {
+          name: "subrouter",
+          url: "https://aiapi.up.railway.app/v1",
+        },
+        {
+          name: "nbility",
+          url: "https://api.nbility.dev",
+        },
+      ],
+    },
+  },
+  subrouter_openai: {
+    driver: "codex",
+    displayName: "subrouter OpenAI",
+    enabled: true,
+    config: {
+      openAIBaseUrl: "https://aiapi.up.railway.app/v1",
+      openAIBaseUrlPresets: [
+        {
+          name: "subrouter",
+          url: "https://aiapi.up.railway.app/v1",
+        },
+      ],
+      customModels: ["gpt-5.5"],
+      shadowHomePath: "~/.codex-t3/subrouter-openai",
+    },
+  },
+  nbility_openai: {
+    driver: "codex",
+    displayName: "nbility OpenAI",
+    enabled: true,
+    config: {
+      openAIBaseUrl: "https://api.nbility.dev",
+      openAIBaseUrlPresets: [
+        {
+          name: "nbility",
+          url: "https://api.nbility.dev",
+        },
+      ],
+    },
+  },
+  subrouter: {
+    driver: "claudeAgent",
+    displayName: "subrouter",
+    enabled: false,
+    config: {
+      anthropicBaseUrl: "https://aiapi.up.railway.app",
+      anthropicBaseUrlPresets: [
+        {
+          name: "subrouter",
+          url: "https://aiapi.up.railway.app",
+        },
+      ],
+      customModels: ["gpt-5.5"],
+    },
+  },
+  nbility: {
+    driver: "claudeAgent",
+    displayName: "nbility",
+    enabled: false,
+    config: {
+      anthropicBaseUrl: "https://api.nbility.dev",
+      anthropicBaseUrlPresets: [
+        {
+          name: "nbility",
+          url: "https://api.nbility.dev",
+        },
+      ],
+    },
+  },
+  opencode: {
+    driver: "opencode",
+    enabled: false,
+  },
+} as const;
+
+export const DEFAULT_PROVIDER_INSTANCES = decodeProviderInstanceDefaults(
+  DEFAULT_PROVIDER_INSTANCE_PRESETS_RAW,
+);
+
+const makeDefaultProviderInstances = () =>
+  decodeProviderInstanceDefaults(DEFAULT_PROVIDER_INSTANCE_PRESETS_RAW);
+
 export const ServerSettings = Schema.Struct({
   enableAssistantStreaming: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   automaticGitFetchInterval: Schema.DurationFromMillis.pipe(
@@ -377,7 +594,7 @@ export const ServerSettings = Schema.Struct({
   // (forks, downgrades, in-flight PR branches) round-trip without loss.
   // See providerInstance.ts for the forward/backward compatibility invariant.
   providerInstances: Schema.Record(ProviderInstanceId, ProviderInstanceConfig).pipe(
-    Schema.withDecodingDefault(Effect.succeed({})),
+    Schema.withDecodingDefault(Effect.sync(makeDefaultProviderInstances)),
   ),
   observability: ObservabilitySettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
 });
@@ -418,6 +635,8 @@ const CodexSettingsPatch = Schema.Struct({
   enabled: Schema.optionalKey(Schema.Boolean),
   binaryPath: Schema.optionalKey(TrimmedString),
   homePath: Schema.optionalKey(TrimmedString),
+  openAIBaseUrl: Schema.optionalKey(ProviderBaseUrlSetting),
+  openAIBaseUrlPresets: Schema.optionalKey(Schema.Array(ProviderBaseUrlPreset)),
   shadowHomePath: Schema.optionalKey(TrimmedString),
   customModels: Schema.optionalKey(Schema.Array(Schema.String)),
 });
@@ -428,6 +647,8 @@ const ClaudeSettingsPatch = Schema.Struct({
   homePath: Schema.optionalKey(TrimmedString),
   customModels: Schema.optionalKey(Schema.Array(Schema.String)),
   launchArgs: Schema.optionalKey(TrimmedString),
+  anthropicBaseUrl: Schema.optionalKey(ProviderBaseUrlSetting),
+  anthropicBaseUrlPresets: Schema.optionalKey(Schema.Array(ProviderBaseUrlPreset)),
 });
 
 const CursorSettingsPatch = Schema.Struct({
@@ -475,6 +696,8 @@ export const ServerSettingsPatch = Schema.Struct({
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 
 export const ClientSettingsPatch = Schema.Struct({
+  appearanceContrast: Schema.optionalKey(AppearanceAdjustment),
+  appearanceTextBrightness: Schema.optionalKey(AppearanceAdjustment),
   autoOpenPlanSidebar: Schema.optionalKey(Schema.Boolean),
   confirmThreadArchive: Schema.optionalKey(Schema.Boolean),
   confirmThreadDelete: Schema.optionalKey(Schema.Boolean),

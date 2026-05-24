@@ -155,6 +155,7 @@ function makeHarness(config?: {
   readonly cwd?: string;
   readonly baseDir?: string;
   readonly claudeConfig?: Partial<ClaudeSettings>;
+  readonly environment?: NodeJS.ProcessEnv;
   readonly instanceId?: ProviderInstanceId;
 }) {
   const query = new FakeClaudeQuery();
@@ -181,6 +182,7 @@ function makeHarness(config?: {
           nativeEventLogPath: config.nativeEventLogPath,
         }
       : {}),
+    ...(config?.environment ? { environment: config.environment } : {}),
   };
 
   return {
@@ -332,6 +334,27 @@ describe("ClaudeAdapterLive", () => {
       assert.deepEqual(createInput?.options.settingSources, ["user", "project", "local"]);
       assert.equal(createInput?.options.permissionMode, undefined);
       assert.equal(createInput?.options.allowDangerouslySkipPermissions, undefined);
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("passes configured Anthropic base URL into Claude SDK sessions", () => {
+    const harness = makeHarness({
+      claudeConfig: { anthropicBaseUrl: "https://gateway.example.com//" },
+      environment: { ANTHROPIC_BASE_URL: "https://env.example.com" },
+    });
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: ProviderDriverKind.make("claudeAgent"),
+        runtimeMode: "approval-required",
+      });
+
+      const createInput = harness.getLastCreateQueryInput();
+      assert.equal(createInput?.options.env?.ANTHROPIC_BASE_URL, "https://gateway.example.com");
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),

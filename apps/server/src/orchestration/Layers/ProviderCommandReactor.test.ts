@@ -9,6 +9,7 @@ import {
   ProviderSession,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
 import {
@@ -40,6 +41,10 @@ import {
   ProviderService,
   type ProviderServiceShape,
 } from "../../provider/Services/ProviderService.ts";
+import {
+  ProviderRegistry,
+  type ProviderRegistryShape,
+} from "../../provider/Services/ProviderRegistry.ts";
 import { TextGeneration, type TextGenerationShape } from "../../textGeneration/TextGeneration.ts";
 import { RepositoryIdentityResolverLive } from "../../project/Layers/RepositoryIdentityResolver.ts";
 import { OrchestrationEngineLive } from "./OrchestrationEngine.ts";
@@ -86,9 +91,62 @@ async function waitFor(
   return poll();
 }
 
+function makeProviderSnapshot(input: {
+  readonly instanceId: ProviderInstanceId;
+  readonly driver: ProviderDriverKind;
+  readonly models: ReadonlyArray<
+    | string
+    | {
+        readonly slug: string;
+        readonly isCustom?: boolean;
+        readonly capabilities?: ServerProvider["models"][number]["capabilities"];
+      }
+  >;
+}): ServerProvider {
+  return {
+    instanceId: input.instanceId,
+    driver: input.driver,
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-01-01T00:00:00.000Z",
+    models: input.models.map((model) => {
+      const slug = typeof model === "string" ? model : model.slug;
+      return {
+        slug,
+        name: slug,
+        isCustom: typeof model === "string" ? false : (model.isCustom ?? false),
+        capabilities: typeof model === "string" ? null : (model.capabilities ?? null),
+      };
+    }),
+    slashCommands: [],
+    skills: [],
+  };
+}
+
+function makeDefaultProviderSnapshots(): ReadonlyArray<ServerProvider> {
+  return [
+    makeProviderSnapshot({
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      models: ["gpt-5-codex", "gpt-5.3-codex"],
+    }),
+    makeProviderSnapshot({
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+      models: ["claude-sonnet-4-6", "claude-opus-4-6"],
+    }),
+  ];
+}
+
 describe("ProviderCommandReactor", () => {
   let runtime: ManagedRuntime.ManagedRuntime<
-    OrchestrationEngineService | ProviderCommandReactor | ProjectionSnapshotQuery,
+    | OrchestrationEngineService
+    | ProviderCommandReactor
+    | ProjectionSnapshotQuery
+    | ServerSettingsService,
     unknown
   > | null = null;
   let scope: Scope.Closeable | null = null;
@@ -142,6 +200,7 @@ describe("ProviderCommandReactor", () => {
     readonly baseDir?: string;
     readonly threadModelSelection?: ModelSelection;
     readonly sessionModelSwitch?: "unsupported" | "in-session";
+    readonly providerSnapshots?: ReadonlyArray<ServerProvider>;
   }) {
     const now = "2026-01-01T00:00:00.000Z";
     const baseDir = input?.baseDir ?? fs.mkdtempSync(path.join(os.tmpdir(), "t3code-reactor-"));
@@ -280,6 +339,7 @@ describe("ProviderCommandReactor", () => {
         }),
       ),
     );
+    const providerSnapshots = input?.providerSnapshots ?? makeDefaultProviderSnapshots();
 
     const unsupported = () => Effect.die(new Error("Unsupported provider call in test")) as never;
     const service: ProviderServiceShape = {
@@ -296,9 +356,14 @@ describe("ProviderCommandReactor", () => {
         }),
       getInstanceInfo: (instanceId) => {
         const raw = String(instanceId);
-        const driverKind = ProviderDriverKind.make(
-          raw.startsWith("claude") ? "claudeAgent" : raw.startsWith("codex") ? "codex" : raw,
+        const providerSnapshot = providerSnapshots.find(
+          (provider) => provider.instanceId === instanceId,
         );
+        const driverKind =
+          providerSnapshot?.driver ??
+          ProviderDriverKind.make(
+            raw.startsWith("claude") ? "claudeAgent" : raw.startsWith("codex") ? "codex" : raw,
+          );
         return Effect.succeed({
           instanceId,
           driverKind,
@@ -318,6 +383,19 @@ describe("ProviderCommandReactor", () => {
         return Stream.fromPubSub(runtimeEventPubSub);
       },
     };
+    const providerRegistry: ProviderRegistryShape = {
+      getProviders: Effect.succeed(providerSnapshots),
+      refresh: () => Effect.succeed(providerSnapshots),
+      refreshInstance: () => Effect.succeed(providerSnapshots),
+      getProviderMaintenanceCapabilitiesForInstance: (_instanceId, provider) =>
+        Effect.succeed({
+          provider,
+          packageName: null,
+          update: null,
+        }),
+      setProviderMaintenanceActionState: () => Effect.succeed(providerSnapshots),
+      streamChanges: Stream.empty,
+    };
 
     const orchestrationLayer = OrchestrationEngineLive.pipe(
       Layer.provide(OrchestrationProjectionSnapshotQueryLive),
@@ -335,6 +413,7 @@ describe("ProviderCommandReactor", () => {
       Layer.provideMerge(orchestrationLayer),
       Layer.provideMerge(projectionSnapshotLayer),
       Layer.provideMerge(Layer.succeed(ProviderService, service)),
+      Layer.provideMerge(Layer.succeed(ProviderRegistry, providerRegistry)),
       Layer.provideMerge(
         Layer.mock(GitWorkflowService)({
           renameBranch,
@@ -364,6 +443,7 @@ describe("ProviderCommandReactor", () => {
     const engine = await runtime.runPromise(Effect.service(OrchestrationEngineService));
     const snapshotQuery = await runtime.runPromise(Effect.service(ProjectionSnapshotQuery));
     const reactor = await runtime.runPromise(Effect.service(ProviderCommandReactor));
+    const settingsService = await runtime.runPromise(Effect.service(ServerSettingsService));
     scope = await Effect.runPromise(Scope.make("sequential"));
     await Effect.runPromise(reactor.start().pipe(Scope.provide(scope)));
     const drain = () => Effect.runPromise(reactor.drain);
@@ -408,6 +488,7 @@ describe("ProviderCommandReactor", () => {
       refreshStatus,
       generateBranchName,
       generateThreadTitle,
+      settingsService,
       runtimeSessions,
       stateDir,
       drain,
@@ -687,6 +768,93 @@ describe("ProviderCommandReactor", () => {
         { id: "reasoningEffort", value: "high" },
         { id: "fastMode", value: true },
       ]),
+    });
+  });
+
+  it("replaces stale custom model selections before starting a provider turn", async () => {
+    const subrouterInstanceId = ProviderInstanceId.make("subrouter_openai");
+    const harness = await createHarness({
+      threadModelSelection: createModelSelection(subrouterInstanceId, "gpt-5.5-thinking", [
+        { id: "reasoningEffort", value: "xhigh" },
+        { id: "fastMode", value: false },
+      ]),
+      providerSnapshots: [
+        makeProviderSnapshot({
+          instanceId: subrouterInstanceId,
+          driver: ProviderDriverKind.make("codex"),
+          models: [
+            { slug: "gpt-5.5", isCustom: true },
+            { slug: "gpt-5.5-thinking", isCustom: true },
+          ],
+        }),
+      ],
+    });
+    const now = "2026-01-01T00:00:00.000Z";
+
+    await Effect.runPromise(
+      harness.settingsService.updateSettings({
+        providerInstances: {
+          [subrouterInstanceId]: {
+            driver: ProviderDriverKind.make("codex"),
+            enabled: true,
+            config: {
+              customModels: ["gpt-5.5"],
+            },
+          },
+        },
+      }),
+    );
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-turn-start-stale-custom-model"),
+        threadId: ThreadId.make("thread-1"),
+        message: {
+          messageId: asMessageId("user-message-stale-custom-model"),
+          role: "user",
+          text: "hello with a stale model",
+          attachments: [],
+        },
+        modelSelection: createModelSelection(subrouterInstanceId, "gpt-5.5-thinking", [
+          { id: "reasoningEffort", value: "xhigh" },
+          { id: "fastMode", value: false },
+        ]),
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "approval-required",
+        createdAt: now,
+      }),
+    );
+
+    await waitFor(() => harness.startSession.mock.calls.length === 1);
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    expect(harness.startSession.mock.calls[0]?.[1]).toMatchObject({
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId: subrouterInstanceId,
+      modelSelection: {
+        instanceId: subrouterInstanceId,
+        model: "gpt-5.5",
+      },
+    });
+    expect(harness.startSession.mock.calls[0]?.[1]).not.toMatchObject({
+      modelSelection: {
+        options: expect.anything(),
+      },
+    });
+    expect(harness.sendTurn.mock.calls[0]?.[0]).toMatchObject({
+      threadId: ThreadId.make("thread-1"),
+      modelSelection: {
+        instanceId: subrouterInstanceId,
+        model: "gpt-5.5",
+      },
+    });
+
+    await waitFor(async () => {
+      const readModel = await harness.readModel();
+      return (
+        readModel.threads.find((entry) => entry.id === ThreadId.make("thread-1"))?.modelSelection
+          .model === "gpt-5.5"
+      );
     });
   });
 

@@ -19,6 +19,7 @@ In Settings, your Codex provider can stay like this:
 Display name: Codex
 CODEX_HOME path: ~/.codex
 Shadow home path: empty
+OpenAI-Compatible Base URL: empty
 ```
 
 Log in with Codex normally:
@@ -26,6 +27,9 @@ Log in with Codex normally:
 ```bash
 codex login
 ```
+
+An empty `OpenAI-Compatible Base URL` means T3 Code uses `OPENAI_BASE_URL` from the provider
+environment when present, otherwise `https://api.openai.com/v1`.
 
 ## I Want Work And Personal Codex Accounts
 
@@ -93,11 +97,33 @@ Use display names and accent colors to make accounts easy to tell apart in the m
 
 ## I Need A Different API Key Or Endpoint
 
-Use the provider's Environment variables section in Settings.
+Use `OpenAI-Compatible Base URL` in Settings for the endpoint, and use the provider's Environment
+variables section for keys or other account-specific variables.
 
 This is useful when a Codex-compatible setup needs account-specific variables. Add the variables to
 the provider instance that should receive them, and mark API keys or tokens as sensitive. Sensitive
 values are stored as server secrets and are not sent back to the app after saving.
+
+Configuration precedence is:
+
+1. `OpenAI-Compatible Base URL` in T3 Code Settings
+2. `OPENAI_BASE_URL` in the provider environment
+3. `https://api.openai.com/v1`
+
+The Settings UI also lets you save multiple OpenAI-compatible base URL presets. Type the endpoint
+into `OpenAI-Compatible Base URL`, press the save button, and then use the preset menu to switch
+between saved gateways. Selecting `Default / env` clears the active setting and falls back to
+`OPENAI_BASE_URL`, then `https://api.openai.com/v1`.
+
+### OpenAI-Compatible Gateway
+
+```bash
+export OPENAI_API_KEY="your_gateway_key"
+export OPENAI_BASE_URL="https://your-gateway.example.com/v1"
+```
+
+For local gateways, `http://localhost:...` and `http://127.0.0.1:...` are accepted. Remote
+providers should use `https://...`.
 
 ## Can I Switch Accounts In An Existing Thread?
 

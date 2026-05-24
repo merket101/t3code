@@ -1,7 +1,10 @@
 import { createFileRoute, retainSearchParams, useNavigate } from "@tanstack/react-router";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 
-import ChatView from "../components/ChatView";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime";
+import { useShallow } from "zustand/react/shallow";
+import { chatPaneTargetKey, chatPaneTargetThreadKey, useChatPaneStore } from "../chatPaneStore";
+import { ChatPaneWorkspace } from "../components/ChatPaneWorkspace";
 import { threadHasStarted } from "../components/ChatView.logic";
 import { DiffWorkerPoolProvider } from "../components/DiffWorkerPoolProvider";
 import {
@@ -18,7 +21,12 @@ import {
 } from "../diffRouteSearch";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../rightPanelLayout";
-import { selectEnvironmentState, selectThreadExistsByRef, useStore } from "../store";
+import {
+  selectEnvironmentState,
+  selectThreadExistsByRef,
+  selectThreadsAcrossEnvironments,
+  useStore,
+} from "../store";
 import { createThreadSelectorByRef } from "../storeSelectors";
 import { resolveThreadRouteRef, buildThreadRouteParams } from "../threadRoutes";
 import { RightPanelSheet } from "../components/RightPanelSheet";
@@ -149,6 +157,24 @@ function ChatThreadRouteView() {
   );
   const serverThread = useStore(useMemo(() => createThreadSelectorByRef(threadRef), [threadRef]));
   const threadExists = useStore((store) => selectThreadExistsByRef(store, threadRef));
+  const existingThreadKeys = useStore(
+    useShallow((store) =>
+      selectThreadsAcrossEnvironments(store).map((thread) =>
+        scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+      ),
+    ),
+  );
+  const sidePaneTargets = useChatPaneStore((store) => store.sidePaneTargets);
+  const reconcileThreadPanes = useChatPaneStore((store) => store.reconcileThreadPanes);
+  const draftPaneKeys = useComposerDraftStore(
+    useShallow((store) =>
+      Object.keys(store.draftThreadsByThreadKey).map((draftId) => `draft:${draftId}`),
+    ),
+  );
+  const existingPaneKeySet = useMemo(
+    () => new Set([...existingThreadKeys, ...draftPaneKeys]),
+    [draftPaneKeys, existingThreadKeys],
+  );
   const environmentHasServerThreads = useStore(
     (store) => selectEnvironmentState(store, threadRef?.environmentId ?? null).threadIds.length > 0,
   );
@@ -169,7 +195,19 @@ function ChatThreadRouteView() {
   const environmentHasAnyThreads = environmentHasServerThreads || environmentHasDraftThreads;
   const diffOpen = search.diff === "1";
   const shouldUseDiffSheet = useMediaQuery(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY);
-  const currentThreadKey = threadRef ? `${threadRef.environmentId}:${threadRef.threadId}` : null;
+  const currentThreadKey = threadRef ? scopedThreadKey(threadRef) : null;
+  const renderedSidePaneTargets = useMemo(() => {
+    if (!threadRef || !currentThreadKey) {
+      return [];
+    }
+    return sidePaneTargets.filter((target) => {
+      const key = chatPaneTargetKey(target);
+      const threadKey = chatPaneTargetThreadKey(target);
+      return (
+        key !== currentThreadKey && threadKey !== currentThreadKey && existingPaneKeySet.has(key)
+      );
+    });
+  }, [currentThreadKey, existingPaneKeySet, sidePaneTargets, threadRef]);
   const [diffPanelMountState, setDiffPanelMountState] = useState(() => ({
     threadKey: currentThreadKey,
     hasOpenedDiff: diffOpen,
@@ -225,6 +263,16 @@ function ChatThreadRouteView() {
   }, [bootstrapComplete, environmentHasAnyThreads, navigate, routeThreadExists, threadRef]);
 
   useEffect(() => {
+    if (!threadRef || !bootstrapComplete) {
+      return;
+    }
+    reconcileThreadPanes({
+      validPaneKeys: existingPaneKeySet,
+      excludedPaneKeys: new Set([scopedThreadKey(threadRef)]),
+    });
+  }, [bootstrapComplete, existingPaneKeySet, reconcileThreadPanes, threadRef]);
+
+  useEffect(() => {
     if (!threadRef || !serverThreadStarted || !draftThread?.promotedTo) {
       return;
     }
@@ -241,12 +289,15 @@ function ChatThreadRouteView() {
     return (
       <>
         <SidebarInset className="h-svh min-h-0 overflow-hidden overscroll-y-none bg-background text-foreground md:h-dvh">
-          <ChatView
-            environmentId={threadRef.environmentId}
-            threadId={threadRef.threadId}
-            onDiffPanelOpen={markDiffOpened}
-            reserveTitleBarControlInset={!diffOpen}
-            routeKind="server"
+          <ChatPaneWorkspace
+            primaryTarget={{
+              kind: "server",
+              environmentId: threadRef.environmentId,
+              threadId: threadRef.threadId,
+            }}
+            sidePaneTargets={renderedSidePaneTargets}
+            onPrimaryDiffPanelOpen={markDiffOpened}
+            reservePrimaryTitleBarControlInset={!diffOpen && renderedSidePaneTargets.length === 0}
           />
         </SidebarInset>
         <DiffPanelInlineSidebar
@@ -262,11 +313,15 @@ function ChatThreadRouteView() {
   return (
     <>
       <SidebarInset className="h-svh min-h-0 overflow-hidden overscroll-y-none bg-background text-foreground md:h-dvh">
-        <ChatView
-          environmentId={threadRef.environmentId}
-          threadId={threadRef.threadId}
-          onDiffPanelOpen={markDiffOpened}
-          routeKind="server"
+        <ChatPaneWorkspace
+          primaryTarget={{
+            kind: "server",
+            environmentId: threadRef.environmentId,
+            threadId: threadRef.threadId,
+          }}
+          sidePaneTargets={renderedSidePaneTargets}
+          onPrimaryDiffPanelOpen={markDiffOpened}
+          reservePrimaryTitleBarControlInset={renderedSidePaneTargets.length === 0}
         />
       </SidebarInset>
       <RightPanelSheet open={diffOpen} onClose={closeDiff}>

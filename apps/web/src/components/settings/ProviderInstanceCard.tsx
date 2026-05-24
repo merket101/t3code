@@ -3,8 +3,11 @@
 import {
   ArrowUpCircleIcon,
   ChevronDownIcon,
+  CheckIcon,
+  CheckCircle2Icon,
   CopyIcon,
   DownloadIcon,
+  KeyRoundIcon,
   LoaderIcon,
   PlusIcon,
   Trash2Icon,
@@ -28,6 +31,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Collapsible, CollapsibleContent } from "../ui/collapsible";
 import { DraftInput } from "../ui/draft-input";
+import { Input } from "../ui/input";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { ScrollArea } from "../ui/scroll-area";
 import { Switch } from "../ui/switch";
@@ -60,12 +64,18 @@ const ENVIRONMENT_VARIABLE_NAME_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 let environmentVariableDraftId = 0;
 const nextEnvironmentVariableDraftId = () => `provider-env-${environmentVariableDraftId++}`;
 
+type ProviderApiKeyShortcut = {
+  readonly name: string;
+  readonly label: string;
+};
+
 type EnvironmentDraftRow = {
   readonly id: string;
   readonly name: string;
   readonly value: string;
   readonly sensitive: boolean;
   readonly valueRedacted?: boolean;
+  readonly valuePreview?: string;
 };
 
 function makeEnvironmentDraftRow(
@@ -78,7 +88,64 @@ function makeEnvironmentDraftRow(
     value: variable.value,
     sensitive: variable.sensitive,
     ...(variable.valueRedacted !== undefined ? { valueRedacted: variable.valueRedacted } : {}),
+    ...(variable.valuePreview !== undefined ? { valuePreview: variable.valuePreview } : {}),
   };
+}
+
+function getProviderApiKeyShortcut(
+  driverKind: ProviderDriverKind | null,
+): ProviderApiKeyShortcut | null {
+  switch (String(driverKind ?? "")) {
+    case "claudeAgent":
+      return { name: "ANTHROPIC_API_KEY", label: "Add Anthropic API key" };
+    case "codex":
+      return { name: "OPENAI_API_KEY", label: "Add OpenAI API key" };
+    default:
+      return null;
+  }
+}
+
+function hasEnvironmentVariableValue(row: EnvironmentDraftRow): boolean {
+  return row.valueRedacted === true || row.value.trim().length > 0;
+}
+
+function previewEnvironmentVariableValue(row: EnvironmentDraftRow): string | null {
+  if (row.valueRedacted === true) return row.valuePreview ?? null;
+  const value = row.value.trim();
+  if (value.length === 0) return null;
+  if (value.length <= 8) return "****";
+  return `${value.slice(0, 4)}...${value.slice(-4)}`;
+}
+
+function environmentVariableValuePlaceholder(row: EnvironmentDraftRow): string {
+  if (!row.valueRedacted) return "Value";
+  const preview = previewEnvironmentVariableValue(row);
+  return preview
+    ? `Stored secret (${preview}) - enter a new value to replace`
+    : "Stored secret - enter a new value to replace";
+}
+
+function updateEnvironmentDraftRow(
+  row: EnvironmentDraftRow,
+  patch: Partial<Omit<EnvironmentDraftRow, "id">>,
+): EnvironmentDraftRow {
+  if (patch.value === undefined) {
+    return { ...row, ...patch };
+  }
+
+  const { valuePreview: _omitPreview, ...rowWithoutPreview } = row;
+  return {
+    ...rowWithoutPreview,
+    ...patch,
+    valueRedacted: false,
+  };
+}
+
+function isShortcutEnvironmentVariable(
+  row: EnvironmentDraftRow,
+  shortcut: ProviderApiKeyShortcut | null,
+): boolean {
+  return shortcut !== null && row.name.trim().toUpperCase() === shortcut.name;
 }
 
 /**
@@ -245,13 +312,83 @@ function ProviderAccentColorPicker(props: {
   );
 }
 
+function EnvironmentVariableValueInput(props: {
+  readonly variable: EnvironmentDraftRow;
+  readonly index: number;
+  readonly onConfirm: (value: string) => void;
+}) {
+  const persistedValue = props.variable.valueRedacted ? "" : props.variable.value;
+  const [draft, setDraft] = useState(persistedValue);
+  const isDirty = draft !== persistedValue;
+  const canConfirm = isDirty && (draft.trim().length > 0 || !props.variable.valueRedacted);
+  const confirmLabel = props.variable.sensitive ? "Save key" : "Save value";
+
+  useEffect(() => {
+    setDraft(persistedValue);
+  }, [persistedValue]);
+
+  const confirm = () => {
+    if (!canConfirm) return;
+    props.onConfirm(draft);
+  };
+
+  return (
+    <div className="flex min-w-0 items-center gap-1.5">
+      <Input
+        className="min-w-0 flex-1"
+        value={draft}
+        onChange={(event) => setDraft(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter") return;
+          event.preventDefault();
+          confirm();
+        }}
+        type={props.variable.sensitive ? "password" : undefined}
+        autoComplete="off"
+        placeholder={environmentVariableValuePlaceholder(props.variable)}
+        spellCheck={false}
+        aria-label={`Environment variable value ${props.index + 1}`}
+      />
+      <Button
+        type="button"
+        size="sm"
+        variant={canConfirm ? "default" : "outline"}
+        className="h-8 shrink-0 gap-1.5 px-2 text-xs"
+        disabled={!canConfirm}
+        onClick={confirm}
+        aria-label={confirmLabel}
+      >
+        <CheckIcon className="size-3.5" />
+        {props.variable.sensitive ? "Save key" : "Save"}
+      </Button>
+    </div>
+  );
+}
+
 function ProviderEnvironmentSection(props: {
   readonly environment: ReadonlyArray<ProviderInstanceEnvironmentVariable>;
+  readonly driverKind: ProviderDriverKind | null;
   readonly onChange: (environment: ReadonlyArray<ProviderInstanceEnvironmentVariable>) => void;
 }) {
   const [rows, setRows] = useState<ReadonlyArray<EnvironmentDraftRow>>(() =>
     props.environment.map(makeEnvironmentDraftRow),
   );
+  const apiKeyShortcut = getProviderApiKeyShortcut(props.driverKind);
+  const apiKeyRow =
+    apiKeyShortcut === null
+      ? undefined
+      : rows.find((row) => isShortcutEnvironmentVariable(row, apiKeyShortcut));
+  const hasApiKeyShortcut = apiKeyRow !== undefined;
+  const hasSavedApiKeyShortcut = apiKeyRow?.valueRedacted === true;
+  const hasEnteredApiKeyShortcut =
+    apiKeyRow !== undefined && !hasSavedApiKeyShortcut && hasEnvironmentVariableValue(apiKeyRow);
+  const apiKeyShortcutLabel = hasSavedApiKeyShortcut
+    ? "API key saved"
+    : hasEnteredApiKeyShortcut
+      ? "API key entered"
+      : hasApiKeyShortcut
+        ? "API key row added"
+        : apiKeyShortcut?.label;
 
   useEffect(() => {
     setRows(props.environment.map(makeEnvironmentDraftRow));
@@ -280,13 +417,7 @@ function ProviderEnvironmentSection(props: {
 
   const updateVariable = (id: string, patch: Partial<Omit<EnvironmentDraftRow, "id">>) => {
     const nextRows = rows.map((row) =>
-      row.id === id
-        ? {
-            ...row,
-            ...patch,
-            ...(patch.value !== undefined ? { valueRedacted: false } : {}),
-          }
-        : row,
+      row.id === id ? updateEnvironmentDraftRow(row, patch) : row,
     );
     setRows(nextRows);
     publishRows(nextRows);
@@ -298,30 +429,58 @@ function ProviderEnvironmentSection(props: {
     publishRows(nextRows);
   };
 
+  const addApiKeyVariable = (shortcut: ProviderApiKeyShortcut) => {
+    if (rows.some((row) => row.name.trim().toUpperCase() === shortcut.name)) return;
+    setRows([
+      ...rows,
+      {
+        id: nextEnvironmentVariableDraftId(),
+        name: shortcut.name,
+        value: "",
+        sensitive: true,
+      },
+    ]);
+  };
+
   return (
     <div className="grid gap-2">
       <div className="flex items-center justify-between gap-3">
         <span className="text-xs font-medium text-foreground">Environment variables</span>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          className="h-7 gap-1.5 px-2 text-xs"
-          onClick={() =>
-            setRows([
-              ...rows,
-              {
-                id: nextEnvironmentVariableDraftId(),
-                name: "",
-                value: "",
-                sensitive: true,
-              },
-            ])
-          }
-        >
-          <PlusIcon className="size-3" />
-          Add
-        </Button>
+        <div className="flex min-w-0 flex-wrap justify-end gap-1.5">
+          {apiKeyShortcut ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7 gap-1.5 px-2 text-xs"
+              disabled={hasApiKeyShortcut}
+              onClick={() => addApiKeyVariable(apiKeyShortcut)}
+            >
+              <KeyRoundIcon className="size-3" />
+              {apiKeyShortcutLabel}
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 gap-1.5 px-2 text-xs"
+            onClick={() =>
+              setRows([
+                ...rows,
+                {
+                  id: nextEnvironmentVariableDraftId(),
+                  name: "",
+                  value: "",
+                  sensitive: true,
+                },
+              ])
+            }
+          >
+            <PlusIcon className="size-3" />
+            Add
+          </Button>
+        </div>
       </div>
       {rows.length === 0 ? (
         <p className="text-xs text-muted-foreground">
@@ -332,7 +491,7 @@ function ProviderEnvironmentSection(props: {
           {rows.map((variable, index) => (
             <div
               key={variable.id}
-              className="grid gap-2 rounded-md border border-border/70 bg-muted/20 p-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto_auto] sm:items-center"
+              className="grid gap-2 rounded-md border border-border/70 bg-muted/20 p-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto_auto_auto] sm:items-center"
             >
               <DraftInput
                 value={variable.name}
@@ -341,16 +500,10 @@ function ProviderEnvironmentSection(props: {
                 spellCheck={false}
                 aria-label={`Environment variable name ${index + 1}`}
               />
-              <DraftInput
-                value={variable.valueRedacted ? "" : variable.value}
-                onCommit={(value) => updateVariable(variable.id, { value })}
-                type={variable.sensitive ? "password" : undefined}
-                autoComplete="off"
-                placeholder={
-                  variable.valueRedacted ? "Stored secret - enter a new value to replace" : "Value"
-                }
-                spellCheck={false}
-                aria-label={`Environment variable value ${index + 1}`}
+              <EnvironmentVariableValueInput
+                variable={variable}
+                index={index}
+                onConfirm={(value) => updateVariable(variable.id, { value })}
               />
               <label className="inline-flex h-8 items-center gap-2 text-xs text-muted-foreground">
                 <input
@@ -379,6 +532,38 @@ function ProviderEnvironmentSection(props: {
               >
                 <XIcon className="size-3.5" />
               </Button>
+              <div className="min-w-0 sm:col-span-5">
+                {variable.sensitive && variable.valueRedacted ? (
+                  <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                    <p className="inline-flex min-w-0 items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
+                      <CheckCircle2Icon className="size-3.5 shrink-0" />
+                      <span className="truncate">Saved securely</span>
+                    </p>
+                    {previewEnvironmentVariableValue(variable) ? (
+                      <code className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                        {previewEnvironmentVariableValue(variable)}
+                      </code>
+                    ) : null}
+                    <span className="text-muted-foreground">Enter a new value to replace it.</span>
+                  </div>
+                ) : isShortcutEnvironmentVariable(variable, apiKeyShortcut) &&
+                  !hasEnvironmentVariableValue(variable) ? (
+                  <p className="text-xs text-muted-foreground">
+                    Paste the key, then press Save key.
+                  </p>
+                ) : variable.sensitive && variable.value.trim().length > 0 ? (
+                  <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                    <span className="inline-flex min-w-0 items-center gap-1.5">
+                      <CheckCircle2Icon className="size-3.5 shrink-0" />
+                      <span className="truncate">Key entered</span>
+                    </span>
+                    <code className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                      {previewEnvironmentVariableValue(variable)}
+                    </code>
+                    <span>It will be hidden after settings sync.</span>
+                  </div>
+                ) : null}
+              </div>
             </div>
           ))}
         </div>
@@ -829,6 +1014,7 @@ export function ProviderInstanceCard({
             <div className="border-t border-border/60 px-4 py-3 sm:px-5">
               <ProviderEnvironmentSection
                 environment={instance.environment ?? []}
+                driverKind={driverKind}
                 onChange={updateEnvironment}
               />
             </div>

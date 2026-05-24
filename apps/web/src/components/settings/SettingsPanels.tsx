@@ -12,7 +12,12 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime";
-import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
+import {
+  DEFAULT_UNIFIED_SETTINGS,
+  MAX_APPEARANCE_ADJUSTMENT,
+  MIN_APPEARANCE_ADJUSTMENT,
+  type AppearanceAdjustment,
+} from "@t3tools/contracts/settings";
 import { createModelSelection } from "@t3tools/shared/model";
 import * as Duration from "effect/Duration";
 import * as Equal from "effect/Equal";
@@ -100,6 +105,34 @@ const TIMESTAMP_FORMAT_LABELS = {
 } as const;
 
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
+
+function AppearanceRangeControl({
+  label,
+  value,
+  onChange,
+}: {
+  readonly label: string;
+  readonly value: AppearanceAdjustment;
+  readonly onChange: (value: AppearanceAdjustment) => void;
+}) {
+  return (
+    <div className="flex w-full min-w-0 items-center gap-3 sm:w-64">
+      <input
+        type="range"
+        min={MIN_APPEARANCE_ADJUSTMENT}
+        max={MAX_APPEARANCE_ADJUSTMENT}
+        step={1}
+        value={value}
+        onChange={(event) => onChange(Number(event.currentTarget.value) as AppearanceAdjustment)}
+        aria-label={label}
+        className="h-8 min-w-0 flex-1 accent-primary"
+      />
+      <output className="w-10 text-right font-mono text-xs text-muted-foreground tabular-nums">
+        {value}
+      </output>
+    </div>
+  );
+}
 
 function withoutProviderInstanceKey<V>(
   record: Readonly<Record<ProviderInstanceId, V>> | undefined,
@@ -390,6 +423,12 @@ export function useSettingsRestore(onRestored?: () => void) {
   const changedSettingLabels = useMemo(
     () => [
       ...(theme !== "system" ? ["Theme"] : []),
+      ...(settings.appearanceTextBrightness !== DEFAULT_UNIFIED_SETTINGS.appearanceTextBrightness
+        ? ["Text brightness"]
+        : []),
+      ...(settings.appearanceContrast !== DEFAULT_UNIFIED_SETTINGS.appearanceContrast
+        ? ["Contrast"]
+        : []),
       ...(settings.timestampFormat !== DEFAULT_UNIFIED_SETTINGS.timestampFormat
         ? ["Time format"]
         : []),
@@ -428,6 +467,8 @@ export function useSettingsRestore(onRestored?: () => void) {
     ],
     [
       isGitWritingModelDirty,
+      settings.appearanceContrast,
+      settings.appearanceTextBrightness,
       settings.autoOpenPlanSidebar,
       settings.confirmThreadArchive,
       settings.confirmThreadDelete,
@@ -467,6 +508,8 @@ export function useSettingsRestore(onRestored?: () => void) {
       confirmThreadArchive: DEFAULT_UNIFIED_SETTINGS.confirmThreadArchive,
       confirmThreadDelete: DEFAULT_UNIFIED_SETTINGS.confirmThreadDelete,
       textGenerationModelSelection: DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection,
+      appearanceTextBrightness: DEFAULT_UNIFIED_SETTINGS.appearanceTextBrightness,
+      appearanceContrast: DEFAULT_UNIFIED_SETTINGS.appearanceContrast,
     });
     onRestored?.();
   }, [changedSettingLabels, onRestored, setTheme, updateSettings]);
@@ -547,6 +590,55 @@ export function GeneralSettingsPanel() {
                 ))}
               </SelectPopup>
             </Select>
+          }
+        />
+
+        <SettingsRow
+          title="Text brightness"
+          description="Make foreground and secondary text stronger across the app."
+          resetAction={
+            settings.appearanceTextBrightness !==
+            DEFAULT_UNIFIED_SETTINGS.appearanceTextBrightness ? (
+              <SettingResetButton
+                label="text brightness"
+                onClick={() =>
+                  updateSettings({
+                    appearanceTextBrightness: DEFAULT_UNIFIED_SETTINGS.appearanceTextBrightness,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <AppearanceRangeControl
+              label="Text brightness"
+              value={settings.appearanceTextBrightness}
+              onChange={(appearanceTextBrightness) => updateSettings({ appearanceTextBrightness })}
+            />
+          }
+        />
+
+        <SettingsRow
+          title="Contrast"
+          description="Strengthen borders, input edges, and surface separation."
+          resetAction={
+            settings.appearanceContrast !== DEFAULT_UNIFIED_SETTINGS.appearanceContrast ? (
+              <SettingResetButton
+                label="contrast"
+                onClick={() =>
+                  updateSettings({
+                    appearanceContrast: DEFAULT_UNIFIED_SETTINGS.appearanceContrast,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <AppearanceRangeControl
+              label="Contrast"
+              value={settings.appearanceContrast}
+              onChange={(appearanceContrast) => updateSettings({ appearanceContrast })}
+            />
           }
         />
 
@@ -907,6 +999,100 @@ export function GeneralSettingsPanel() {
             <Button render={<Link to="/settings/diagnostics" />} size="xs" variant="outline">
               View diagnostics
             </Button>
+          }
+        />
+      </SettingsSection>
+    </SettingsPageContainer>
+  );
+}
+
+export function AppearanceSettingsPanel() {
+  const { theme, setTheme } = useTheme();
+  const settings = useSettings();
+  const { updateSettings } = useUpdateSettings();
+
+  return (
+    <SettingsPageContainer>
+      <SettingsSection title="Appearance">
+        <SettingsRow
+          title="Theme"
+          description="Choose how T3 Code looks across the app."
+          resetAction={
+            theme !== "system" ? (
+              <SettingResetButton label="theme" onClick={() => setTheme("system")} />
+            ) : null
+          }
+          control={
+            <Select
+              value={theme}
+              onValueChange={(value) => {
+                if (value === "system" || value === "light" || value === "dark") {
+                  setTheme(value);
+                }
+              }}
+            >
+              <SelectTrigger className="w-full sm:w-40" aria-label="Theme preference">
+                <SelectValue>
+                  {THEME_OPTIONS.find((option) => option.value === theme)?.label ?? "System"}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                {THEME_OPTIONS.map((option) => (
+                  <SelectItem hideIndicator key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          }
+        />
+
+        <SettingsRow
+          title="Text brightness"
+          description="Make foreground and secondary text stronger across the app."
+          resetAction={
+            settings.appearanceTextBrightness !==
+            DEFAULT_UNIFIED_SETTINGS.appearanceTextBrightness ? (
+              <SettingResetButton
+                label="text brightness"
+                onClick={() =>
+                  updateSettings({
+                    appearanceTextBrightness: DEFAULT_UNIFIED_SETTINGS.appearanceTextBrightness,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <AppearanceRangeControl
+              label="Text brightness"
+              value={settings.appearanceTextBrightness}
+              onChange={(appearanceTextBrightness) => updateSettings({ appearanceTextBrightness })}
+            />
+          }
+        />
+
+        <SettingsRow
+          title="Contrast"
+          description="Strengthen borders, input edges, and surface separation."
+          resetAction={
+            settings.appearanceContrast !== DEFAULT_UNIFIED_SETTINGS.appearanceContrast ? (
+              <SettingResetButton
+                label="contrast"
+                onClick={() =>
+                  updateSettings({
+                    appearanceContrast: DEFAULT_UNIFIED_SETTINGS.appearanceContrast,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <AppearanceRangeControl
+              label="Contrast"
+              value={settings.appearanceContrast}
+              onChange={(appearanceContrast) => updateSettings({ appearanceContrast })}
+            />
           }
         />
       </SettingsSection>
